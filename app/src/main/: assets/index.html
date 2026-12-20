@@ -43,6 +43,13 @@ function add(cls, text){
 }
 
 function speak(text){
+  // App ke andar: phone ki apni awaaz
+  if(window.AndroidBridge){
+    try{ AndroidBridge.speak(text); }
+    catch(e){ add('ai','Awaaz error: '+e.message); }
+    return;
+  }
+  // Browser mein: normal awaaz
   try{
     if(!('speechSynthesis' in window)){ add('ai','(Is phone mein bolne ki suvidha nahi mili)'); return; }
     speechSynthesis.cancel();
@@ -76,17 +83,34 @@ function handle(q){
   speak(r);
 }
 
+// App se aaye hue natije
+function onVoiceResult(t){ statusEl.textContent = 'Ready'; handle(t); }
+function onVoiceStatus(s){ statusEl.textContent = s; }
+
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('txt');
   handle(t.value); t.value = '';
 };
-document.getElementById('test').onclick = () =>
-  { add('ai','Awaaz test chal raha hai'); speak('Namaste, main JARVIS hoon. Kya aapko meri awaaz aa rahi hai?'); };
+
+document.getElementById('test').onclick = () => {
+  add('ai','Awaaz test chal raha hai');
+  speak('Namaste, main JARVIS hoon. Kya aapko meri awaaz aa rahi hai?');
+};
 
 document.getElementById('mic').onclick = () => {
+  // App ke andar: phone ka apna mic
+  if(window.AndroidBridge){
+    statusEl.textContent = 'Sun raha hoon...';
+    AndroidBridge.listen();
+    return;
+  }
+  // Browser mein
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR){ statusEl.textContent = 'Is app mein sunna abhi supported nahi'; 
-           add('ai','Mic se sunna is WebView mein nahi chal raha. Likh kar poochho.'); return; }
+  if(!SR){
+    statusEl.textContent = 'Is app mein sunna abhi supported nahi';
+    add('ai','Mic se sunna yahan nahi chal raha. Likh kar poochho.');
+    return;
+  }
   const r = new SR(); r.lang = 'hi-IN';
   r.onstart = () => statusEl.textContent = 'Sun raha hoon...';
   r.onend = () => statusEl.textContent = 'Ready';
