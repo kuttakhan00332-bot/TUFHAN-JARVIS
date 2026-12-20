@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TUFHAN JARVIS</title>
+<style>
+  body{margin:0;background:#050a14;color:#7fd8ff;font-family:sans-serif;
+       display:flex;flex-direction:column;height:100vh}
+  h1{text-align:center;margin:16px 0 4px;letter-spacing:3px}
+  #status{text-align:center;font-size:14px;color:#4fa3c7}
+  #log{flex:1;overflow-y:auto;padding:12px}
+  .me{color:#fff;margin:8px 0;text-align:right}
+  .ai{color:#7fd8ff;margin:8px 0}
+  #bar{display:flex;gap:8px;padding:10px}
+  input{flex:1;padding:12px;border-radius:10px;border:1px solid #1e4a66;
+        background:#0a1626;color:#fff;font-size:16px}
+  button{padding:12px 14px;border:0;border-radius:10px;background:#0e7bb5;
+         color:#fff;font-size:16px}
+  #mic{background:#c0392b}
+  #test{margin:0 10px 10px;background:#1e4a66}
+</style>
+</head>
+<body>
+<h1>TUFHAN JARVIS</h1>
+<div id="status">Ready</div>
+<div id="log"></div>
+<button id="test">🔊 Awaaz test</button>
+<div id="bar">
+  <input id="txt" placeholder="Yahan likho...">
+  <button id="send">Bhejo</button>
+  <button id="mic">🎤</button>
+</div>
+
+<script>
+const log = document.getElementById('log');
+const statusEl = document.getElementById('status');
+
+function add(cls, text){
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = text;
+  log.appendChild(d); log.scrollTop = log.scrollHeight;
+}
+
+function speak(text){
+  try{
+    if(!('speechSynthesis' in window)){ add('ai','(Is phone mein bolne ki suvidha nahi mili)'); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'hi-IN'; u.rate = 1; u.volume = 1;
+    speechSynthesis.speak(u);
+  }catch(e){ add('ai','Awaaz error: '+e.message); }
+}
+
+function reply(q){
+  const s = q.toLowerCase();
+  const now = new Date();
+  if(/time|samay|waqt|baje/.test(s))
+    return 'Abhi samay hai ' + now.toLocaleTimeString('hi-IN');
+  if(/date|tarikh|aaj kya din|din kya/.test(s))
+    return 'Aaj ki tarikh hai ' + now.toLocaleDateString('hi-IN');
+  if(/hello|hi|namaste|salam|jarvis/.test(s))
+    return 'Namaste! Main TUFHAN JARVIS hoon. Bataiye, kya madad karoon?';
+  if(/naam|name|kaun/.test(s))
+    return 'Main TUFHAN JARVIS hoon, aapka apna AI assistant.';
+  if(/shukriya|thanks|thank/.test(s))
+    return 'Koi baat nahi, hamesha haazir hoon.';
+  return 'Maine suna: ' + q + '. Abhi main sirf basic sawaalon ke jawab de sakta hoon.';
+}
+
+function handle(q){
+  if(!q.trim()) return;
+  add('me', q);
+  const r = reply(q);
+  add('ai', r);
+  speak(r);
+}
+
+document.getElementById('send').onclick = () => {
+  const t = document.getElementById('txt');
+  handle(t.value); t.value = '';
+};
+document.getElementById('test').onclick = () =>
+  { add('ai','Awaaz test chal raha hai'); speak('Namaste, main JARVIS hoon. Kya aapko meri awaaz aa rahi hai?'); };
+
+document.getElementById('mic').onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ statusEl.textContent = 'Is app mein sunna abhi supported nahi'; 
+           add('ai','Mic se sunna is WebView mein nahi chal raha. Likh kar poochho.'); return; }
+  const r = new SR(); r.lang = 'hi-IN';
+  r.onstart = () => statusEl.textContent = 'Sun raha hoon...';
+  r.onend = () => statusEl.textContent = 'Ready';
+  r.onerror = e => { statusEl.textContent = 'Mic error: ' + e.error; };
+  r.onresult = e => handle(e.results[0][0].transcript);
+  r.start();
+};
+</script>
+</body>
+</html>
