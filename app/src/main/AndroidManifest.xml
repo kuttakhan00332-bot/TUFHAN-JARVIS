@@ -1,7 +1,11 @@
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
     <application
         android:allowBackup="false"
         android:label="TUFHAN JARVIS"
+        android:icon="@drawable/file_000000007ad48211b322591bba903245"
+        android:roundIcon="@drawable/file_000000007ad48211b322591bba903245"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
@@ -25,5 +29,6 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
     </application>
 </manifest>
