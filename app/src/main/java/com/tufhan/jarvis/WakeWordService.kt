@@ -1,4 +1,3 @@
-
 package com.tufhan.jarvis
 
 import android.app.Notification
@@ -12,10 +11,11 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class WakeWordService : Service() {
@@ -23,7 +23,9 @@ class WakeWordService : Service() {
     private var audioRecord: AudioRecord? = null
     private var model: Model? = null
     private var recognizer: Recognizer? = null
-    private var listening = false
+
+    private val listening = AtomicBoolean(false)
+    private val wakeDetected = AtomicBoolean(false)
 
     companion object {
         const val CHANNEL_ID = "tufhan_wake_channel"
@@ -65,7 +67,7 @@ class WakeWordService : Service() {
         }
 
         startListening()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun createNotificationChannel() {
@@ -75,13 +77,14 @@ class WakeWordService : Service() {
                 "TUFHAN Wake Word",
                 NotificationManager.IMPORTANCE_LOW
             )
+
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
     }
 
     private fun startListening() {
-        if (listening) return
+        if (!listening.compareAndSet(false, true)) return
 
         thread {
             try {
@@ -104,7 +107,12 @@ class WakeWordService : Service() {
                     AudioFormat.ENCODING_PCM_16BIT
                 )
 
-                audioRecord = AudioRecord(
+                if (minBuffer <= 0) {
+                    stopSelf()
+                    return@thread
+                }
+
+                val recorder = AudioRecord(
                     MediaRecorder.AudioSource.MIC,
                     16000,
                     AudioFormat.CHANNEL_IN_MONO,
@@ -112,15 +120,23 @@ class WakeWordService : Service() {
                     minBuffer * 2
                 )
 
-                audioRecord?.startRecording()
-                listening = true
+                audioRecord = recorder
+
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    stopSelf()
+                    return@thread
+                }
+
+                recorder.startRecording()
 
                 val buffer = ByteArray(minBuffer)
 
-                while (listening) {
-                    val count = audioRecord?.read(
-                        buffer, 0, buffer.size
-                    ) ?: 0
+                while (listening.get() && !wakeDetected.get()) {
+                    val count = recorder.read(
+                        buffer,
+                        0,
+                        buffer.size
+                    )
 
                     if (count > 0 &&
                         recognizer?.acceptWaveForm(buffer, count) == true
@@ -128,6 +144,7 @@ class WakeWordService : Service() {
                         val result = JSONObject(
                             recognizer?.result ?: "{}"
                         )
+
                         val words = result.optString("text", "")
                             .lowercase()
 
@@ -136,10 +153,15 @@ class WakeWordService : Service() {
                             words.contains("tufan") ||
                             words.contains("तूफान")
                         ) {
-                            sendBroadcast(
-                                Intent(ACTION_WAKE)
-                                    .setPackage(packageName)
-                            )
+                            if (wakeDetected.compareAndSet(false, true)) {
+                                listening.set(false)
+
+                                stopSelf()
+
+                                sendBroadcast(
+                                    Intent(ACTION_WAKE).setPackage(packageName)
+                                )
+                            }
                         }
                     }
                 }
@@ -151,11 +173,19 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
-        listening = false
+        listening.set(false)
 
         try {
-            audioRecord?.stop()
-            audioRecord?.release()
+            audioRecord?.let {
+                if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    it.stop()
+                }
+                it.release()
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
             recognizer?.close()
             model?.close()
         } catch (_: Exception) {
