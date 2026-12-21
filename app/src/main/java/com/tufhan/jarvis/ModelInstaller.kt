@@ -2,6 +2,8 @@
 package com.tufhan.jarvis
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -11,45 +13,56 @@ import java.util.zip.ZipInputStream
 object ModelInstaller {
 
     private const val MODEL_URL =
-        "PASTE_GITHUB_RELEASE_ASSET_DIRECT_DOWNLOAD_URL_HERE"
+        "https://github.com/kuttakhan00332-bot/TUFHAN-JARVIS/releases/download/v1.0.0/vosk-model-small-hi-0.22.zip"
 
     private const val MODEL_NAME = "vosk-model-small-hi-0.22"
 
     fun install(context: Context, onComplete: (Boolean, String) -> Unit) {
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        fun finish(success: Boolean, message: String) {
+            mainHandler.post {
+                onComplete(success, message)
+            }
+        }
+
         Thread {
+            val zipFile = File(context.cacheDir, "vosk-model.zip")
+            val temp = File(context.cacheDir, "vosk-extracted")
+
             try {
                 val target = File(context.filesDir, MODEL_NAME)
 
-                if (File(target, "am").exists() &&
-                    File(target, "conf").exists() &&
-                    File(target, "graph").exists() &&
-                    File(target, "ivector").exists()
-                ) {
-                    onComplete(true, "Hindi model already installed")
+                if (listOf("am", "conf", "graph", "ivector")
+                        .all { File(target, it).exists() }) {
+                    finish(true, "Hindi model already installed")
                     return@Thread
                 }
 
-                val zipFile = File(context.cacheDir, "vosk-model.zip")
                 val connection = URL(MODEL_URL).openConnection()
-                    as HttpURLConnection
+                        as HttpURLConnection
 
-                connection.connectTimeout = 30000
-                connection.readTimeout = 120000
-                connection.instanceFollowRedirects = true
-                connection.connect()
+                try {
+                    connection.connectTimeout = 30000
+                    connection.readTimeout = 120000
+                    connection.instanceFollowRedirects = true
+                    connection.connect()
 
-                if (connection.responseCode != 200) {
-                    throw Exception("Download failed: ${connection.responseCode}")
-                }
-
-                connection.inputStream.use { input ->
-                    FileOutputStream(zipFile).use { output ->
-                        input.copyTo(output)
+                    if (connection.responseCode != 200) {
+                        throw Exception(
+                            "Download failed: ${connection.responseCode}"
+                        )
                     }
-                }
-                connection.disconnect()
 
-                val temp = File(context.cacheDir, "vosk-extracted")
+                    connection.inputStream.use { input ->
+                        FileOutputStream(zipFile).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+
                 temp.deleteRecursively()
                 temp.mkdirs()
 
@@ -69,31 +82,37 @@ object ModelInstaller {
                             out.mkdirs()
                         } else {
                             out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { fileOut ->
-                                zis.copyTo(fileOut)
+                            FileOutputStream(out).use { output ->
+                                zis.copyTo(output)
                             }
                         }
+
                         zis.closeEntry()
                     }
                 }
 
                 val extracted = File(temp, MODEL_NAME)
-                if (!File(extracted, "am").exists()) {
-                    throw Exception("Hindi model folder not found in ZIP")
+
+                if (!listOf("am", "conf", "graph", "ivector")
+                        .all { File(extracted, it).exists() }) {
+                    throw Exception("Hindi model folder incomplete or missing")
                 }
 
                 target.deleteRecursively()
-                if (!extracted.copyRecursively(target, true).exists()) {
-                    throw Exception("Model extraction failed")
-                }
+                extracted.copyRecursively(target, true)
 
                 zipFile.delete()
                 temp.deleteRecursively()
 
-                onComplete(true, "Hindi model installed successfully")
+                finish(true, "Hindi model installed successfully")
 
             } catch (e: Exception) {
-                onComplete(false, e.message ?: "Model installation failed")
+                zipFile.delete()
+                temp.deleteRecursively()
+                finish(
+                    false,
+                    e.message ?: "Model installation failed"
+                )
             }
         }.start()
     }
