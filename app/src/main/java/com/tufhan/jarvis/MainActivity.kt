@@ -3,8 +3,12 @@ package com.tufhan.jarvis
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -24,6 +28,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
+
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var lastLowBand = 101
+    private var fullAnnounced = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,8 +74,62 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 tts?.setLanguage(Locale.getDefault())
             }
             ttsReady = true
+            startBatteryWatch()
         }
     }
+
+    // ---------- Battery alerts ----------
+
+    private fun startBatteryWatch() {
+        if (batteryReceiver != null) return
+        batteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                if (level < 0 || scale <= 0) return
+                val pct = level * 100 / scale
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                val full = status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100
+                handleBattery(pct, charging, full)
+            }
+        }
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    private fun handleBattery(pct: Int, charging: Boolean, full: Boolean) {
+        if (charging) {
+            lastLowBand = 101
+            if (full && !fullAnnounced) {
+                fullAnnounced = true
+                say(
+                    "जान, बैटरी फुल चार्ज हो गई है, चार्जर हटा लो।",
+                    "Jaan, battery full charge ho gayi hai, charger remove kar lo."
+                )
+            }
+        } else {
+            fullAnnounced = false
+            val band = listOf(20, 15, 10, 5).filter { pct <= it }.minOrNull()
+            if (band != null && band < lastLowBand) {
+                lastLowBand = band
+                say(
+                    "जान, बैटरी डिस्चार्ज हो रही है, $pct प्रतिशत बचा है जान।",
+                    "Jaan, battery discharge ho rahi hai, $pct% bacha hai Jaan."
+                )
+            }
+        }
+    }
+
+    private fun say(spoken: String, shown: String) {
+        if (ttsReady) {
+            tts?.speak(spoken, TextToSpeech.QUEUE_ADD, null, "battery")
+        }
+        js("if (typeof add === 'function') add('ai', " + JSONObject.quote(shown) + ")")
+    }
+
+    // ---------- Voice bridge ----------
 
     inner class Bridge {
         @JavascriptInterface
@@ -146,6 +208,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        batteryReceiver?.let { unregisterReceiver(it) }
+        batteryReceiver = null
         tts?.stop()
         tts?.shutdown()
         recognizer?.destroy()
