@@ -1,33 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <path
+        android:fillColor="#050A14"
+        android:pathData="M24,0 L84,0 A24,24 0 0 1 108,24 L108,84 A24,24 0 0 1 84,108 L24,108 A24,24 0 0 1 0,84 L0,24 A24,24 0 0 1 24,0 Z" />
 
-    <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-    </queries>
+    <path
+        android:strokeColor="#4400B4FF"
+        android:strokeWidth="7"
+        android:pathData="M26,4 L82,4 A22,22 0 0 1 104,26 L104,82 A22,22 0 0 1 82,104 L26,104 A22,22 0 0 1 4,82 L4,26 A22,22 0 0 1 26,4 Z" />
+    <path
+        android:strokeColor="#00B4FF"
+        android:strokeWidth="2.5"
+        android:pathData="M26,4 L82,4 A22,22 0 0 1 104,26 L104,82 A22,22 0 0 1 82,104 L26,104 A22,22 0 0 1 4,82 L4,26 A22,22 0 0 1 26,4 Z" />
 
-    <application
-        android:allowBackup="true"
-        android:icon="@android:drawable/sym_def_app_icon"
-        android:label="TUFHAN JARVIS"
-        android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+    <path
+        android:fillColor="#1B3350"
+        android:pathData="M28,100 Q30,78 54,76 Q78,78 80,100 Z" />
 
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
+    <path
+        android:strokeColor="#1E90FF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M30,46 A24,28 0 0 1 78,46" />
+
+    <path
+        android:fillColor="#DCE9F5"
+        android:pathData="M34,40 A20,22 0 0 1 74,40 L74,56 Q74,70 54,74 Q34,70 34,56 Z" />
+
+    <path
+        android:fillColor="#0B2A4A"
+        android:pathData="M38,44 L70,44 L70,56 Q70,62 54,64 Q38,62 38,56 Z" />
+
+    <path
+        android:fillColor="#4FE3FF"
+        android:pathData="M42,49 L50,49 L50,53 L42,53 Z" />
+    <path
+        android:fillColor="#4FE3FF"
+        android:pathData="M58,49 L66,49 L66,53 L58,53 Z" />
+
+    <path
+        android:fillColor="#1E90FF"
+        android:pathData="M26,40 L34,40 L34,58 L26,58 Z" />
+    <path
+        android:fillColor="#1E90FF"
+        android:pathData="M74,40 L82,40 L82,58 L74,58 Z" />
+
+    <path
+        android:strokeColor="#1E90FF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M28,58 Q30,68 44,68" />
+    <path
+        android:fillColor="#4FE3FF"
+        android:pathData="M44,68 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+
+    <path
+        android:strokeColor="#4FE3FF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M42,95 L46,84 L50,95 M43.5,91 L48.5,91 M56,84 L56,95" />
+</vector>
