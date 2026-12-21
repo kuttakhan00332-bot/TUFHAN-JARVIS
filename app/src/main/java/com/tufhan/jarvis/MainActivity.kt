@@ -33,6 +33,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var lastLowBand = 101
     private var fullAnnounced = false
 
+    // Battery state tracking: announce charging only when the charger is newly connected.
+    private var batteryStateInitialized = false
+    private var wasCharging = false
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,32 +89,67 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent == null) return
+
                 val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
                 val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+
                 if (level < 0 || scale <= 0) return
+
                 val pct = level * 100 / scale
                 val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                        status == BatteryManager.BATTERY_STATUS_FULL
+                    status == BatteryManager.BATTERY_STATUS_FULL
                 val full = status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100
+
                 handleBattery(pct, charging, full)
             }
         }
+
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     private fun handleBattery(pct: Int, charging: Boolean, full: Boolean) {
-        if (charging) {
-            lastLowBand = 101
-            if (full && !fullAnnounced) {
-                fullAnnounced = true
-                say(
-                    "जान, बैटरी फुल चार्ज हो गई है, चार्जर हटा लो।",
-                    "Jaan, battery full charge ho gayi hai, charger remove kar lo."
-                )
+
+        // The first battery update only records the current state.
+        // It does not falsely announce "charger connected" when the app opens.
+        if (!batteryStateInitialized) {
+            batteryStateInitialized = true
+            wasCharging = charging
+            if (charging) {
+                lastLowBand = 101
             }
-        } else {
+            if (full) {
+                fullAnnounced = true
+            }
+            return
+        }
+
+        // Speak once when the phone changes from not charging to charging.
+        if (charging && !wasCharging) {
+            say(
+                "जान, मोबाइल चार्ज हो रहा है।",
+                "Jaan, mobile charge ho raha hai."
+            )
+            lastLowBand = 101
+        }
+
+        // Speak once when the battery becomes fully charged.
+        if (charging && full && !fullAnnounced) {
+            fullAnnounced = true
+            say(
+                "जान, बैटरी फुल चार्ज हो गई है, चार्जर हटा लो।",
+                "Jaan, battery full charge ho gayi hai, charger remove kar lo."
+            )
+        }
+
+        // Reset the full-charge announcement after the phone is unplugged
+        // or is no longer reporting a full battery.
+        if (!charging || !full) {
             fullAnnounced = false
+        }
+
+        // Announce each low-battery threshold only once during a discharge cycle.
+        if (!charging) {
             val band = listOf(20, 15, 10, 5).filter { pct <= it }.minOrNull()
             if (band != null && band < lastLowBand) {
                 lastLowBand = band
@@ -120,6 +159,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 )
             }
         }
+
+        wasCharging = charging
     }
 
     private fun say(spoken: String, shown: String) {
@@ -159,6 +200,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             js("onVoiceStatus('Mic permission allow karo')")
             return
         }
+
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             js("onVoiceStatus('Is phone mein voice recognition nahi mila')")
             return
