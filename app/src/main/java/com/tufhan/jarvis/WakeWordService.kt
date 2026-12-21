@@ -1,3 +1,4 @@
+
 package com.tufhan.jarvis
 
 import android.app.Notification
@@ -20,12 +21,11 @@ import kotlin.concurrent.thread
 
 class WakeWordService : Service() {
 
-    private var audioRecord: AudioRecord? = null
-    private var model: Model? = null
-    private var recognizer: Recognizer? = null
-
     private val listening = AtomicBoolean(false)
     private val wakeDetected = AtomicBoolean(false)
+
+    @Volatile
+    private var audioRecord: AudioRecord? = null
 
     companion object {
         const val CHANNEL_ID = "tufhan_wake_channel"
@@ -43,31 +43,44 @@ class WakeWordService : Service() {
     ): Int {
 
         if (intent?.action == ACTION_STOP) {
-            stopSelf()
+            stopListening()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        createNotificationChannel()
-
-        val notification = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("TUFHAN JARVIS")
-            .setContentText("Wake word service active")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setOngoing(true)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        if (listening.get()) {
+            return START_NOT_STICKY
         }
 
-        startListening()
-        return START_NOT_STICKY
+        return try {
+            createNotificationChannel()
+
+            val notification = Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("TUFHAN JARVIS")
+                .setContentText("Wake word listening is active")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+
+            wakeDetected.set(false)
+            startListening(startId)
+
+            START_NOT_STICKY
+
+        } catch (e: Exception) {
+            stopSelf(startId)
+            START_NOT_STICKY
+        }
     }
 
     private fun createNotificationChannel() {
@@ -83,23 +96,29 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun startListening() {
+    private fun startListening(startId: Int) {
         if (!listening.compareAndSet(false, true)) return
 
-        thread {
+        thread(name = "TufhanWakeWorker") {
+
+            var localRecorder: AudioRecord? = null
+            var localModel: Model? = null
+            var localRecognizer: Recognizer? = null
+
             try {
                 val modelFolder = File(
                     filesDir,
                     "vosk-model-small-hi-0.22"
                 )
 
-                if (!File(modelFolder, "am").exists()) {
-                    stopSelf()
-                    return@thread
+                if (!File(modelFolder, "am").isDirectory) {
+                    throw Exception("Hindi model not installed")
                 }
 
-                model = Model(modelFolder.absolutePath)
-                recognizer = Recognizer(model, 16000.0f)
+                localModel = Model(modelFolder.absolutePath)
+                localRecognizer = Recognizer(localModel, 16000.0f)
+
+                if (!listening.get()) return@thread
 
                 val minBuffer = AudioRecord.getMinBufferSize(
                     16000,
@@ -108,11 +127,10 @@ class WakeWordService : Service() {
                 )
 
                 if (minBuffer <= 0) {
-                    stopSelf()
-                    return@thread
+                    throw Exception("Invalid microphone buffer")
                 }
 
-                val recorder = AudioRecord(
+                localRecorder = AudioRecord(
                     MediaRecorder.AudioSource.MIC,
                     16000,
                     AudioFormat.CHANNEL_IN_MONO,
@@ -120,81 +138,119 @@ class WakeWordService : Service() {
                     minBuffer * 2
                 )
 
-                audioRecord = recorder
+                audioRecord = localRecorder
 
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    stopSelf()
-                    return@thread
+                if (localRecorder.state != AudioRecord.STATE_INITIALIZED) {
+                    throw Exception("Microphone initialization failed")
                 }
 
-                recorder.startRecording()
+                if (!listening.get()) return@thread
+
+                localRecorder.startRecording()
 
                 val buffer = ByteArray(minBuffer)
 
                 while (listening.get() && !wakeDetected.get()) {
-                    val count = recorder.read(
+
+                    val count = localRecorder.read(
                         buffer,
                         0,
                         buffer.size
                     )
 
-                    if (count > 0 &&
-                        recognizer?.acceptWaveForm(buffer, count) == true
-                    ) {
-                        val result = JSONObject(
-                            recognizer?.result ?: "{}"
+                    if (count < 0) {
+                        throw Exception("Microphone read failed: $count")
+                    }
+
+                    if (count > 0) {
+                        val accepted = localRecognizer.acceptWaveForm(
+                            buffer,
+                            count
                         )
 
-                        val words = result.optString("text", "")
-                            .lowercase()
+                        if (accepted) {
+                            val result = JSONObject(
+                                localRecognizer.result
+                            )
 
-                        if (
-                            words.contains("tufhan") ||
-                            words.contains("tufan") ||
-                            words.contains("तूफान")
-                        ) {
-                            if (wakeDetected.compareAndSet(false, true)) {
+                            val words = result.optString("text", "")
+                                .lowercase()
+
+                            val detected =
+                                words.contains("tufhan") ||
+                                words.contains("tufan") ||
+                                words.contains("तूफान")
+
+                            if (detected &&
+                                wakeDetected.compareAndSet(false, true)
+                            ) {
                                 listening.set(false)
 
-                                stopSelf()
-
                                 sendBroadcast(
-                                    Intent(ACTION_WAKE).setPackage(packageName)
+                                    Intent(ACTION_WAKE)
+                                        .setPackage(packageName)
                                 )
+
+                                break
                             }
                         }
                     }
                 }
 
             } catch (e: Exception) {
-                stopSelf()
+                listening.set(false)
+
+            } finally {
+                listening.set(false)
+
+                if (audioRecord === localRecorder) {
+                    audioRecord = null
+                }
+
+                try {
+                    localRecorder?.let {
+                        if (it.recordingState ==
+                            AudioRecord.RECORDSTATE_RECORDING
+                        ) {
+                            it.stop()
+                        }
+                        it.release()
+                    }
+                } catch (_: Exception) {
+                }
+
+                try {
+                    localRecognizer?.close()
+                } catch (_: Exception) {
+                }
+
+                try {
+                    localModel?.close()
+                } catch (_: Exception) {
+                }
+
+                stopSelf(startId)
             }
         }
     }
 
-    override fun onDestroy() {
+    private fun stopListening() {
         listening.set(false)
 
         try {
             audioRecord?.let {
-                if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                if (it.recordingState ==
+                    AudioRecord.RECORDSTATE_RECORDING
+                ) {
                     it.stop()
                 }
-                it.release()
             }
         } catch (_: Exception) {
         }
+    }
 
-        try {
-            recognizer?.close()
-            model?.close()
-        } catch (_: Exception) {
-        }
-
-        audioRecord = null
-        recognizer = null
-        model = null
-
+    override fun onDestroy() {
+        stopListening()
         super.onDestroy()
     }
 }
