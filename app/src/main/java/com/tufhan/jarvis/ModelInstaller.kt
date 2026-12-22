@@ -4,6 +4,8 @@ package com.tufhan.jarvis
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -12,152 +14,453 @@ import java.util.zip.ZipInputStream
 
 object ModelInstaller {
 
-    private const val MODEL_URL =
-        "https://github.com/kuttakhan00332-bot/TUFHAN-JARVIS/releases/download/v1.0.0/vosk-model-small-hi-0.22.zip"
+    private const val TAG = "TUFHAN_INSTALLER"
 
     private const val MODEL_NAME = "vosk-model-small-hi-0.22"
 
-    private val REQUIRED_FOLDERS =
-        listOf("am", "conf", "graph", "ivector")
+    private const val MODEL_URL =
+        "https://github.com/kuttakhan00332-bot/TUFHAN-JARVIS/releases/download/v1.0.0/vosk-model-small-hi-0.22.zip"
+
+    private const val MAX_DOWNLOAD_BYTES = 150L * 1024L * 1024L
+    private const val MAX_EXTRACTED_BYTES = 250L * 1024L * 1024L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun install(
         context: Context,
-        onComplete: (Boolean, String) -> Unit
+        callback: (Boolean, String) -> Unit
     ) {
-        val mainHandler = Handler(Looper.getMainLooper())
-
-        fun finish(success: Boolean, message: String) {
-            mainHandler.post {
-                onComplete(success, message)
-            }
-        }
+        val appContext = context.applicationContext
 
         Thread {
-            val zipFile = File(context.cacheDir, "vosk-model.zip")
-            val temp = File(context.cacheDir, "vosk-extracted")
-            val staging = File(context.filesDir, "$MODEL_NAME-new")
-            val target = File(context.filesDir, MODEL_NAME)
-            val backup = File(context.filesDir, "$MODEL_NAME-backup")
-
-            fun isValid(folder: File): Boolean {
-                return REQUIRED_FOLDERS.all {
-                    File(folder, it).isDirectory
-                }
-            }
-
             try {
-                if (isValid(target)) {
-                    finish(true, "Hindi model already installed")
+                val destination = File(
+                    appContext.filesDir,
+                    MODEL_NAME
+                )
+
+                if (isModelValid(destination)) {
+                    postResult(
+                        callback,
+                        true,
+                        "Hindi voice model pehle se installed hai."
+                    )
                     return@Thread
                 }
 
-                zipFile.delete()
-                temp.deleteRecursively()
-                staging.deleteRecursively()
+                val cacheDirectory = File(
+                    appContext.cacheDir,
+                    "tufhan_model_install"
+                )
 
-                val connection =
-                    URL(MODEL_URL).openConnection() as HttpURLConnection
+                if (!cacheDirectory.exists() &&
+                    !cacheDirectory.mkdirs()
+                ) {
+                    throw Exception("Temporary folder nahi bana.")
+                }
 
-                try {
-                    connection.connectTimeout = 30000
-                    connection.readTimeout = 120000
-                    connection.instanceFollowRedirects = true
-                    connection.connect()
+                val zipFile = File(
+                    cacheDirectory,
+                    "vosk-model.zip"
+                )
 
-                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                val extractDirectory = File(
+                    cacheDirectory,
+                    "extracted"
+                )
+
+                deleteSafely(extractDirectory)
+
+                Log.i(TAG, "Downloading Hindi model")
+
+                downloadModel(zipFile)
+
+                Log.i(TAG, "Extracting Hindi model")
+
+                if (!extractDirectory.mkdirs()) {
+                    throw Exception("Extraction folder nahi bana.")
+                }
+
+                extractZip(zipFile, extractDirectory)
+
+                val extractedModel = findModelFolder(
+                    extractDirectory
+                )
+
+                if (!isModelValid(extractedModel)) {
+                    throw Exception(
+                        "Downloaded Vosk model incomplete hai."
+                    )
+                }
+
+                val stagedDirectory = File(
+                    appContext.filesDir,
+                    "$MODEL_NAME.new"
+                )
+
+                val backupDirectory = File(
+                    appContext.filesDir,
+                    "$MODEL_NAME.backup"
+                )
+
+                deleteSafely(stagedDirectory)
+                deleteSafely(backupDirectory)
+
+                copyDirectory(
+                    extractedModel,
+                    stagedDirectory
+                )
+
+                if (!isModelValid(stagedDirectory)) {
+                    throw Exception(
+                        "Installed model verification fail hua."
+                    )
+                }
+
+                if (destination.exists() &&
+                    !destination.renameTo(backupDirectory)
+                ) {
+                    throw Exception(
+                        "Purana model backup nahi ho paya."
+                    )
+                }
+
+                if (!stagedDirectory.renameTo(destination)) {
+
+                    if (backupDirectory.exists()) {
+                        backupDirectory.renameTo(destination)
+                    }
+
+                    throw Exception(
+                        "Model final folder mein move nahi hua."
+                    )
+                }
+
+                deleteSafely(backupDirectory)
+                deleteSafely(cacheDirectory)
+
+                if (!isModelValid(destination)) {
+                    throw Exception(
+                        "Final model verification fail hua."
+                    )
+                }
+
+                Log.i(TAG, "Hindi model installed successfully")
+
+                postResult(
+                    callback,
+                    true,
+                    "TUFHAN Hindi voice model successfully install ho gaya."
+                )
+
+            } catch (e: Exception) {
+
+                Log.e(TAG, "Model installation failed", e)
+
+                postResult(
+                    callback,
+                    false,
+                    "Model install nahi hua: ${e.message ?: "Unknown error"}"
+                )
+            }
+
+        }.apply {
+            name = "TufhanModelInstaller"
+            start()
+        }
+    }
+
+    // ---------------- Download ----------------
+
+    private fun downloadModel(outputFile: File) {
+
+        var connection: HttpURLConnection? = null
+
+        try {
+            connection = URL(MODEL_URL)
+                .openConnection() as HttpURLConnection
+
+            connection.apply {
+                requestMethod = "GET"
+                connectTimeout = 20000
+                readTimeout = 30000
+                instanceFollowRedirects = true
+                setRequestProperty(
+                    "User-Agent",
+                    "TUFHAN-JARVIS-Android"
+                )
+                connect()
+            }
+
+            val responseCode = connection.responseCode
+
+            if (responseCode != HttpURLConnection.HTTP_OK) {
+                throw Exception(
+                    "Download server error: HTTP $responseCode"
+                )
+            }
+
+            val contentLength = connection.contentLengthLong
+
+            if (contentLength > MAX_DOWNLOAD_BYTES) {
+                throw Exception("Model ZIP bahut bada hai.")
+            }
+
+            connection.inputStream.use { input ->
+
+                BufferedInputStream(input).use { buffered ->
+
+                    FileOutputStream(outputFile).use { output ->
+
+                        val buffer = ByteArray(8192)
+                        var total = 0L
+
+                        while (true) {
+
+                            val count = buffered.read(buffer)
+
+                            if (count == -1) break
+
+                            total += count
+
+                            if (total > MAX_DOWNLOAD_BYTES) {
+                                throw Exception(
+                                    "Download size limit cross ho gayi."
+                                )
+                            }
+
+                            output.write(buffer, 0, count)
+                        }
+
+                        output.flush()
+
+                        if (total == 0L) {
+                            throw Exception("Downloaded ZIP empty hai.")
+                        }
+                    }
+                }
+            }
+
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    // ---------------- ZIP Extraction ----------------
+
+    private fun extractZip(
+        zipFile: File,
+        destination: File
+    ) {
+
+        val canonicalDestination =
+            destination.canonicalFile
+
+        var extractedBytes = 0L
+
+        ZipInputStream(
+            BufferedInputStream(zipFile.inputStream())
+        ).use { zip ->
+
+            val buffer = ByteArray(8192)
+
+            while (true) {
+
+                val entry = zip.nextEntry ?: break
+
+                val outputFile = File(
+                    destination,
+                    entry.name
+                ).canonicalFile
+
+                val validPath =
+                    outputFile.path.startsWith(
+                        canonicalDestination.path +
+                                File.separator
+                    ) || outputFile == canonicalDestination
+
+                if (!validPath) {
+                    throw Exception(
+                        "Unsafe ZIP entry detected."
+                    )
+                }
+
+                if (entry.isDirectory) {
+
+                    if (!outputFile.exists() &&
+                        !outputFile.mkdirs()
+                    ) {
                         throw Exception(
-                            "Download failed: ${connection.responseCode}"
+                            "Folder create nahi hua."
                         )
                     }
 
-                    connection.inputStream.use { input ->
-                        FileOutputStream(zipFile).use { output ->
-                            input.copyTo(output)
-                            output.fd.sync()
-                        }
+                } else {
+
+                    val parent = outputFile.parentFile
+
+                    if (parent != null &&
+                        !parent.exists() &&
+                        !parent.mkdirs()
+                    ) {
+                        throw Exception(
+                            "ZIP parent folder create nahi hua."
+                        )
                     }
-                } finally {
-                    connection.disconnect()
-                }
 
-                if (!zipFile.exists() || zipFile.length() == 0L) {
-                    throw Exception("Downloaded ZIP is empty")
-                }
+                    FileOutputStream(outputFile).use { output ->
 
-                temp.mkdirs()
+                        while (true) {
 
-                ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-                    while (true) {
-                        val entry = zis.nextEntry ?: break
-                        val out = File(temp, entry.name)
+                            val count = zip.read(buffer)
 
-                        val root = temp.canonicalPath +
-                            File.separator
+                            if (count == -1) break
 
-                        if (!out.canonicalPath.startsWith(root)) {
-                            throw Exception("Invalid ZIP entry")
-                        }
+                            extractedBytes += count
 
-                        if (entry.isDirectory) {
-                            out.mkdirs()
-                        } else {
-                            out.parentFile?.mkdirs()
-
-                            FileOutputStream(out).use { output ->
-                                zis.copyTo(output)
+                            if (extractedBytes >
+                                MAX_EXTRACTED_BYTES
+                            ) {
+                                throw Exception(
+                                    "Extracted model size limit cross ho gayi."
+                                )
                             }
+
+                            output.write(buffer, 0, count)
                         }
-
-                        zis.closeEntry()
                     }
                 }
 
-                val extracted = File(temp, MODEL_NAME)
-
-                if (!isValid(extracted)) {
-                    throw Exception("Hindi model folder incomplete or missing")
-                }
-
-                extracted.copyRecursively(staging, true)
-
-                if (!isValid(staging)) {
-                    throw Exception("Model verification failed")
-                }
-
-                backup.deleteRecursively()
-
-                if (target.exists() && !target.renameTo(backup)) {
-                    throw Exception("Could not back up old model")
-                }
-
-                if (!staging.renameTo(target)) {
-                    if (backup.exists()) {
-                        backup.renameTo(target)
-                    }
-                    throw Exception("Could not install new model")
-                }
-
-                backup.deleteRecursively()
-                zipFile.delete()
-                temp.deleteRecursively()
-
-                finish(true, "Hindi model installed successfully")
-
-            } catch (e: Exception) {
-                staging.deleteRecursively()
-
-                if (!target.exists() && backup.exists()) {
-                    backup.renameTo(target)
-                }
-
-                zipFile.delete()
-                temp.deleteRecursively()
-
-                finish(
-                    false,
-                    e.message ?: "Model installation failed"
-                )
+                zip.closeEntry()
             }
-        }.start()
+        }
+    }
+
+    // ---------------- Find Model Folder ----------------
+
+    private fun findModelFolder(root: File): File {
+
+        val directFolder = File(root, MODEL_NAME)
+
+        if (directFolder.exists()) {
+            return directFolder
+        }
+
+        val folders = root.listFiles()
+            ?.filter { it.isDirectory }
+            ?: emptyList()
+
+        val matchingFolder = folders.firstOrNull {
+            it.name == MODEL_NAME
+        }
+
+        if (matchingFolder != null) {
+            return matchingFolder
+        }
+
+        throw Exception(
+            "ZIP ke andar $MODEL_NAME folder nahi mila."
+        )
+    }
+
+    // ---------------- Verify Model ----------------
+
+    private fun isModelValid(directory: File): Boolean {
+
+        if (!directory.exists() || !directory.isDirectory) {
+            return false
+        }
+
+        val requiredFolders = listOf(
+            "am",
+            "conf",
+            "graph",
+            "ivector"
+        )
+
+        return requiredFolders.all { folderName ->
+
+            val folder = File(directory, folderName)
+
+            folder.exists() &&
+                    folder.isDirectory &&
+                    !folder.listFiles().isNullOrEmpty()
+        }
+    }
+
+    // ---------------- Copy Directory ----------------
+
+    private fun copyDirectory(
+        source: File,
+        destination: File
+    ) {
+
+        if (!source.exists() || !source.isDirectory) {
+            throw Exception("Source model folder nahi mila.")
+        }
+
+        if (!destination.exists() &&
+            !destination.mkdirs()
+        ) {
+            throw Exception("Staging folder create nahi hua.")
+        }
+
+        val children = source.listFiles()
+            ?: throw Exception("Model folder read nahi hua.")
+
+        for (child in children) {
+
+            val target = File(
+                destination,
+                child.name
+            )
+
+            if (child.isDirectory) {
+
+                copyDirectory(child, target)
+
+            } else {
+
+                child.inputStream().use { input ->
+
+                    FileOutputStream(target).use { output ->
+
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------- Safe Delete ----------------
+
+    private fun deleteSafely(file: File) {
+
+        if (!file.exists()) return
+
+        if (file.isDirectory) {
+
+            file.listFiles()?.forEach {
+                deleteSafely(it)
+            }
+        }
+
+        if (!file.delete()) {
+            Log.w(TAG, "Could not delete: ${file.name}")
+        }
+    }
+
+    // ---------------- Main Thread Callback ----------------
+
+    private fun postResult(
+        callback: (Boolean, String) -> Unit,
+        success: Boolean,
+        message: String
+    ) {
+
+        mainHandler.post {
+            callback(success, message)
+        }
     }
 }
