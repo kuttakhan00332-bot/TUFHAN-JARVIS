@@ -18,6 +18,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -32,13 +33,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
+    private var isRecognizing = false
 
     private val handler = Handler(Looper.getMainLooper())
 
     private var wakeServiceStarted = false
     private var modelReady = false
     private var modelInstalling = false
-
     private var wakeReceiver: BroadcastReceiver? = null
     private var batteryReceiver: BroadcastReceiver? = null
 
@@ -60,6 +61,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = true
         }
 
         webView.webViewClient = WebViewClient()
@@ -76,16 +78,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         webView.addJavascriptInterface(Bridge(), "AndroidBridge")
 
-        webView.loadDataWithBaseURL(
-            "file:///android_asset/",
-            PAGE_HTML,
-            "text/html",
-            "UTF-8",
-            null
-        )
+        // Original TUFHAN design is loaded from assets.
+        webView.loadUrl("file:///android_asset/index.html")
 
         registerWakeReceiver()
 
+        // App launch par greeting nahi bolega.
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
         ) {
@@ -93,15 +91,134 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         } else {
             requestPermissions(
                 arrayOf(Manifest.permission.RECORD_AUDIO),
-                1001
+                REQUEST_MIC
             )
         }
     }
 
-    // ---------- Hindi model installation ----------
+    // ---------------- TTS: Hindi + English ----------------
+
+    override fun onInit(status: Int) {
+        if (status != TextToSpeech.SUCCESS) {
+            ttsReady = false
+            js("onVoiceStatus('Text-to-speech start nahi hua')")
+            return
+        }
+
+        val engine = tts ?: return
+
+        engine.setSpeechRate(0.92f)
+        engine.setPitch(1.0f)
+
+        engine.setOnUtteranceProgressListener(
+            object : UtteranceProgressListener() {
+
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {}
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    runOnUiThread {
+                        js("onVoiceStatus('Awaaz mein dikkat aayi')")
+                    }
+                }
+
+                override fun onError(
+                    utteranceId: String?,
+                    errorCode: Int
+                ) {
+                    runOnUiThread {
+                        js("onVoiceStatus('Awaaz mein dikkat aayi')")
+                    }
+                }
+            }
+        )
+
+        ttsReady = true
+        startBatteryWatch()
+        js("onVoiceStatus('TUFHAN taiyar hai')")
+    }
+
+    private fun chooseVoiceForText(text: String) {
+        val engine = tts ?: return
+
+        val hasHindiScript = text.any {
+            it in '\u0900'..'\u097F'
+        }
+
+        val locale = if (hasHindiScript) {
+            Locale("hi", "IN")
+        } else {
+            Locale("en", "IN")
+        }
+
+        val result = engine.setLanguage(locale)
+
+        if (result == TextToSpeech.LANG_MISSING_DATA ||
+            result == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            engine.setLanguage(Locale.getDefault())
+        }
+    }
+
+    private fun speakText(text: String, utteranceId: String) {
+        if (!ttsReady || text.isBlank()) return
+
+        val engine = tts ?: return
+
+        chooseVoiceForText(text)
+
+        engine.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            utteranceId
+        )
+    }
+
+    // ---------------- Wake word ----------------
+
+    private fun registerWakeReceiver() {
+        if (wakeReceiver != null) return
+
+        wakeReceiver = object : BroadcastReceiver() {
+
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?
+            ) {
+                if (intent?.action != WakeWordService.ACTION_WAKE) return
+
+                wakeServiceStarted = false
+
+                speakText("हाँ, बोलो।", "wake_greeting")
+
+                handler.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        startListening()
+                    }
+                }, 1800L)
+            }
+        }
+
+        val filter = IntentFilter(WakeWordService.ACTION_WAKE)
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(
+                wakeReceiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(wakeReceiver, filter)
+        }
+    }
+
+    // ---------------- Hindi model installation ----------------
 
     private fun installModelAndStartService() {
-
         if (modelReady) {
             startWakeService()
             return
@@ -111,13 +228,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         modelInstalling = true
 
-        js("onVoiceStatus('Hindi model check ho raha hai...')")
-
-        Toast.makeText(
-            this,
-            "TUFHAN Hindi model check kar raha hai",
-            Toast.LENGTH_LONG
-        ).show()
+        js("onVoiceStatus('Hindi voice model check ho raha hai...')")
 
         ModelInstaller.install(this) { success, message ->
 
@@ -131,15 +242,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 Toast.makeText(
                     this,
                     message,
-                    Toast.LENGTH_LONG
+                    Toast.LENGTH_SHORT
                 ).show()
 
                 js("onVoiceStatus('TUFHAN wake word ready')")
-
                 startWakeService()
 
             } else {
-
                 Toast.makeText(
                     this,
                     message,
@@ -151,85 +260,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ---------- Text to speech ----------
-
-    override fun onInit(status: Int) {
-
-        if (status == TextToSpeech.SUCCESS) {
-
-            val result = tts?.setLanguage(Locale("hi", "IN"))
-
-            if (
-                result == TextToSpeech.LANG_MISSING_DATA ||
-                result == TextToSpeech.LANG_NOT_SUPPORTED
-            ) {
-                tts?.setLanguage(Locale.getDefault())
-            }
-
-            ttsReady = true
-            startBatteryWatch()
-        }
-    }
-
-    // ---------- Wake word receiver ----------
-
-    private fun registerWakeReceiver() {
-
-        if (wakeReceiver != null) return
-
-        wakeReceiver = object : BroadcastReceiver() {
-
-            override fun onReceive(
-                context: Context?,
-                intent: Intent?
-            ) {
-
-                if (intent?.action == WakeWordService.ACTION_WAKE) {
-
-                    wakeServiceStarted = false
-
-                    say("हाँ जान, बोलो।", "Haan jaan, bolo.")
-
-                    handler.postDelayed({
-                        startListening()
-                    }, 2000)
-                }
-            }
-        }
-
-        val filter = IntentFilter(WakeWordService.ACTION_WAKE)
-
-        if (Build.VERSION.SDK_INT >= 33) {
-
-            registerReceiver(
-                wakeReceiver,
-                filter,
-                Context.RECEIVER_NOT_EXPORTED
-            )
-
-        } else {
-
-            @Suppress("DEPRECATION")
-            registerReceiver(wakeReceiver, filter)
-        }
-    }
-
-    // ---------- Start wake service ----------
-
     private fun startWakeService() {
+        if (wakeServiceStarted || !modelReady) return
 
-        if (wakeServiceStarted) return
-        if (!modelReady) return
-
-        if (
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) return
 
         val intent = Intent(this, WakeWordService::class.java)
 
         try {
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)
             } else {
@@ -237,62 +277,54 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
 
             wakeServiceStarted = true
-
             js("onVoiceStatus('TUFHAN sun raha hai')")
 
-        } catch (e: Exception) {
-
+        } catch (_: Exception) {
             wakeServiceStarted = false
-
             js("onVoiceStatus('Wake service start nahi hua')")
         }
     }
 
     private fun stopWakeService() {
-
-        stopService(
-            Intent(this, WakeWordService::class.java)
-        )
-
+        stopService(Intent(this, WakeWordService::class.java))
         wakeServiceStarted = false
     }
 
-    private fun restartWakeServiceLater(delay: Long = 4000L) {
-
+    private fun restartWakeServiceLater(delay: Long = 3500L) {
         handler.postDelayed({
 
-            if (!isFinishing && !isDestroyed && modelReady) {
+            if (!isFinishing &&
+                !isDestroyed &&
+                modelReady &&
+                !isRecognizing
+            ) {
                 startWakeService()
             }
 
         }, delay)
     }
 
-    // ---------- Microphone permission ----------
+    // ---------------- Microphone permission ----------------
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-
         super.onRequestPermissionsResult(
             requestCode,
             permissions,
             grantResults
         )
 
-        if (requestCode == 1001) {
+        if (requestCode == REQUEST_MIC) {
 
-            if (
-                grantResults.isNotEmpty() &&
+            if (grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             ) {
-
                 installModelAndStartService()
 
             } else {
-
                 Toast.makeText(
                     this,
                     "Microphone permission zaroori hai",
@@ -302,10 +334,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // ---------- Battery alerts ----------
+    // ---------------- Battery alerts ----------------
 
     private fun startBatteryWatch() {
-
         if (batteryReceiver != null) return
 
         batteryReceiver = object : BroadcastReceiver() {
@@ -314,7 +345,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 context: Context?,
                 intent: Intent?
             ) {
-
                 if (intent == null) return
 
                 val level = intent.getIntExtra(
@@ -359,9 +389,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         charging: Boolean,
         full: Boolean
     ) {
-
         if (!batteryStateInitialized) {
-
             batteryStateInitialized = true
             wasCharging = charging
 
@@ -371,6 +399,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
 
+        // Charger connected: announce only once per connection.
         if (charging && !wasCharging) {
 
             say(
@@ -381,13 +410,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             lastLowBand = 101
         }
 
+        // Full charge: announce once.
         if (charging && full && !fullAnnounced) {
 
             fullAnnounced = true
 
             say(
                 "जान, बैटरी फुल चार्ज हो गई है, चार्जर हटा लो।",
-                "Jaan, battery full charge ho gayi hai, charger remove kar lo."
+                "Jaan, battery full charge ho gayi hai, charger hata lo."
             )
         }
 
@@ -395,6 +425,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             fullAnnounced = false
         }
 
+        // Low battery alerts: 20, 15, 10, 5 percent.
         if (!charging) {
 
             val band = listOf(20, 15, 10, 5)
@@ -406,8 +437,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 lastLowBand = band
 
                 say(
-                    "जान, बैटरी डिस्चार्ज हो रही है, $pct प्रतिशत बचा है जान।",
-                    "Jaan, battery discharge ho rahi hai, $pct% bacha hai Jaan."
+                    "जान, बैटरी डिस्चार्ज हो रही है, $pct प्रतिशत बचा है।",
+                    "Jaan, battery discharge ho rahi hai, $pct percent bacha hai."
                 )
             }
         }
@@ -417,15 +448,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun say(spoken: String, shown: String) {
 
-        if (ttsReady) {
-
-            tts?.speak(
-                spoken,
-                TextToSpeech.QUEUE_ADD,
-                null,
-                "tufhan"
-            )
-        }
+        speakText(
+            spoken,
+            "battery_${System.currentTimeMillis()}"
+        )
 
         js(
             "if(typeof add==='function') add('ai'," +
@@ -433,30 +459,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         )
     }
 
-    // ---------- JavaScript bridge ----------
+    // ---------------- JavaScript bridge ----------------
 
     inner class Bridge {
 
         @JavascriptInterface
         fun speak(text: String) {
-
             runOnUiThread {
-
-                if (ttsReady) {
-
-                    tts?.speak(
-                        text,
-                        TextToSpeech.QUEUE_FLUSH,
-                        null,
-                        "jarvis"
-                    )
-                }
+                speakText(
+                    text,
+                    "bridge_${System.currentTimeMillis()}"
+                )
             }
         }
 
         @JavascriptInterface
         fun listen() {
-
             runOnUiThread {
                 startListening()
             }
@@ -464,24 +482,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun js(code: String) {
-
         if (::webView.isInitialized) {
-            webView.evaluateJavascript(code, null)
+
+            runOnUiThread {
+
+                if (!isFinishing && !isDestroyed) {
+                    webView.evaluateJavascript(code, null)
+                }
+            }
         }
     }
 
-    // ---------- Speech recognition ----------
+    // ---------------- Speech recognition ----------------
 
     private fun startListening() {
+        if (isRecognizing) return
 
-        if (
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
-
             requestPermissions(
                 arrayOf(Manifest.permission.RECORD_AUDIO),
-                1001
+                REQUEST_MIC
             )
 
             js("onVoiceStatus('Mic permission allow karo')")
@@ -491,128 +513,143 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         stopWakeService()
 
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-
             js("onVoiceStatus('Voice recognition available nahi hai')")
-
             restartWakeServiceLater()
             return
         }
 
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        try {
+            recognizer?.destroy()
 
-        recognizer?.setRecognitionListener(
-            object : RecognitionListener {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            isRecognizing = true
 
-                override fun onReadyForSpeech(params: Bundle?) {
-                    js("onVoiceStatus('Sun raha hoon...')")
-                }
+            recognizer?.setRecognitionListener(
+                object : RecognitionListener {
 
-                override fun onBeginningOfSpeech() {}
-
-                override fun onRmsChanged(rmsdB: Float) {}
-
-                override fun onBufferReceived(buffer: ByteArray?) {}
-
-                override fun onEndOfSpeech() {}
-
-                override fun onError(error: Int) {
-
-                    js(
-                        "onVoiceStatus('Dobara try karo (code $error)')"
-                    )
-
-                    recognizer?.destroy()
-                    recognizer = null
-
-                    restartWakeServiceLater(2000L)
-                }
-
-                override fun onResults(results: Bundle?) {
-
-                    val list = results?.getStringArrayList(
-                        SpeechRecognizer.RESULTS_RECOGNITION
-                    )
-
-                    val text = list?.firstOrNull()
-
-                    if (text != null) {
-
-                        js(
-                            "onVoiceResult(" +
-                                JSONObject.quote(text) + ")"
-                        )
-
-                    } else {
-
-                        js("onVoiceStatus('Kuch sunai nahi diya')")
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        js("onVoiceStatus('Sun raha hoon...')")
                     }
 
-                    recognizer?.destroy()
-                    recognizer = null
+                    override fun onBeginningOfSpeech() {}
 
-                    restartWakeServiceLater()
+                    override fun onRmsChanged(rmsdB: Float) {}
+
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+
+                    override fun onEndOfSpeech() {
+                        js("onVoiceStatus('Jawab taiyar ho raha hai...')")
+                    }
+
+                    override fun onError(error: Int) {
+
+                        isRecognizing = false
+
+                        js(
+                            "onVoiceStatus('Dobara try karo (code $error)')"
+                        )
+
+                        destroyRecognizer()
+                        restartWakeServiceLater(2500L)
+                    }
+
+                    override fun onResults(results: Bundle?) {
+
+                        val list = results?.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION
+                        )
+
+                        val recognizedText = list?.firstOrNull()
+
+                        if (!recognizedText.isNullOrBlank()) {
+
+                            js(
+                                "onVoiceResult(" +
+                                    JSONObject.quote(recognizedText) + ")"
+                            )
+
+                        } else {
+                            js("onVoiceStatus('Kuch sunai nahi diya')")
+                        }
+
+                        isRecognizing = false
+
+                        destroyRecognizer()
+                        restartWakeServiceLater()
+                    }
+
+                    override fun onPartialResults(
+                        partialResults: Bundle?
+                    ) {}
+
+                    override fun onEvent(
+                        eventType: Int,
+                        params: Bundle?
+                    ) {}
                 }
+            )
 
-                override fun onPartialResults(
-                    partialResults: Bundle?
-                ) {}
+            val intent = Intent(
+                RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+            ).apply {
 
-                override fun onEvent(
-                    eventType: Int,
-                    params: Bundle?
-                ) {}
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE,
+                    "hi-IN"
+                )
+
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
+                    "hi-IN"
+                )
+
+                putExtra(
+                    RecognizerIntent.EXTRA_PARTIAL_RESULTS,
+                    false
+                )
             }
-        )
-
-        val intent = Intent(
-            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
-        ).apply {
-
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE,
-                "hi-IN"
-            )
-
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
-                "hi-IN"
-            )
-        }
-
-        try {
 
             recognizer?.startListening(intent)
 
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+
+            isRecognizing = false
 
             js("onVoiceStatus('Voice recognition start nahi hua')")
 
-            recognizer?.destroy()
-            recognizer = null
-
+            destroyRecognizer()
             restartWakeServiceLater()
         }
     }
 
-    // ---------- Back button ----------
+    private fun destroyRecognizer() {
+        try {
+            recognizer?.cancel()
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        }
+
+        recognizer = null
+    }
+
+    // ---------------- Back button ----------------
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
 
-        if (webView.canGoBack()) {
+        if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
         } else {
             super.onBackPressed()
         }
     }
 
-    // ---------- Cleanup ----------
+    // ---------------- Cleanup ----------------
 
     override fun onDestroy() {
 
@@ -621,7 +658,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         stopWakeService()
 
         wakeReceiver?.let {
-
             try {
                 unregisterReceiver(it)
             } catch (_: Exception) {
@@ -631,7 +667,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         wakeReceiver = null
 
         batteryReceiver?.let {
-
             try {
                 unregisterReceiver(it)
             } catch (_: Exception) {
@@ -640,123 +675,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         batteryReceiver = null
 
-        recognizer?.destroy()
-        recognizer = null
+        isRecognizing = false
+        destroyRecognizer()
 
         tts?.stop()
         tts?.shutdown()
         tts = null
+        ttsReady = false
 
         if (::webView.isInitialized) {
+            webView.removeJavascriptInterface("AndroidBridge")
             webView.destroy()
         }
 
         super.onDestroy()
     }
 
-    // ---------- TUFHAN interface ----------
-
     companion object {
-
-        private const val PAGE_HTML = """
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<style>
-body {
-    background: #101827;
-    color: white;
-    font-family: Arial, sans-serif;
-    text-align: center;
-    padding: 20px;
-}
-h1 {
-    color: #36d6ff;
-    margin-top: 35px;
-}
-#status {
-    color: #8ee7ff;
-    margin: 25px;
-}
-button {
-    background: #087fa5;
-    color: white;
-    border: none;
-    border-radius: 25px;
-    padding: 15px 25px;
-    margin: 10px;
-    font-size: 17px;
-}
-input {
-    padding: 13px;
-    width: 85%;
-    border-radius: 15px;
-    border: none;
-    margin-top: 15px;
-}
-#messages {
-    text-align: left;
-    margin-top: 25px;
-    overflow-wrap: anywhere;
-}
-</style>
-</head>
-<body>
-
-<h1>TUFHAN JARVIS</h1>
-
-<p id="status">Ready</p>
-
-<button onclick="AndroidBridge.speak('Haan jaan, main taiyar hoon')">
-🔊 Awaaz test
-</button>
-
-<button onclick="AndroidBridge.listen()">
-🎤 Bolo
-</button>
-
-<div>
-<input id="message" placeholder="Apna message likho">
-<button onclick="sendMessage()">Bhejo</button>
-</div>
-
-<div id="messages"></div>
-
-<script>
-
-function onVoiceStatus(text) {
-    document.getElementById('status').innerText = text;
-}
-
-function add(type, text) {
-    const messages = document.getElementById('messages');
-    const p = document.createElement('p');
-    p.innerText = (type === 'ai' ? 'TUFHAN: ' : 'You: ') + text;
-    messages.appendChild(p);
-}
-
-function onVoiceResult(text) {
-    add('user', text);
-    onVoiceStatus('Voice received');
-}
-
-function sendMessage() {
-    const box = document.getElementById('message');
-    const text = box.value.trim();
-
-    if (!text) return;
-
-    add('user', text);
-    box.value = '';
-
-    AndroidBridge.speak(text);
-}
-
-</script>
-
-</body>
-</html>
-"""
+        private const val REQUEST_MIC = 1001
     }
 }
