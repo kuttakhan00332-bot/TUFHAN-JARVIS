@@ -14,7 +14,7 @@ button{margin:12px;padding:16px;font-size:18px;border:0;border-radius:30px;backg
 </style>
 </head>
 <body>
-<h2>TUFHAN JARVIS</h2>
+<h2>TUFHAN JARVIS v2</h2>
 <div id="status">Shuru ho raha hai...</div>
 <div id="chat"></div>
 <button onclick="AndroidBridge.listen()">🎤 Bolo</button>
@@ -39,16 +39,19 @@ async function reply(q) {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({message: q})
     });
-    if (!r.ok) throw new Error("Server error: " + r.status);
     const data = await r.json();
-    return data.reply || data.response || data.text || "Dost, AI ka jawab nahi mila.";
+    if (!r.ok) {
+      return "Error " + r.status + ": " + (data.details || data.error);
+    }
+    return data.reply || "Dost, AI ka jawab nahi mila.";
   } catch (e) {
-    return "Dost, AI server se connection nahi ho raha.";
+    return "Network error: " + e.message;
   }
 }
 async function onVoiceResult(q) {
   if (!q || !q.trim()) return;
   add("user", q);
+  onVoiceStatus("Jawab aa raha hai...");
   const answer = await reply(q.trim());
   add("ai", answer);
   onVoiceStatus("TUFHAN taiyar hai");
