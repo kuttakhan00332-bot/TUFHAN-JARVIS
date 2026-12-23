@@ -1,4 +1,3 @@
-
 package com.tufhan.jarvis
 
 import android.Manifest
@@ -560,6 +559,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         )
 
                         val recognizedText = list?.firstOrNull()
+
+                        // WhatsApp command pehle check hoga.
+                        if (recognizedText != null &&
+                            WhatsAppHelper.handle(this@MainActivity, recognizedText)
+                        ) {
+                            isRecognizing = false
+                            destroyRecognizer()
+                            restartWakeServiceLater()
+                            return
+                        }
 
                         if (!recognizedText.isNullOrBlank()) {
 
