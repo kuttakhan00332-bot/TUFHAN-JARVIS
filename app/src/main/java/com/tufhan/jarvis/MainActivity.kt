@@ -173,8 +173,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         val engine = tts ?: return
 
-        // Bolte waqt wake word ka mic band.
-        stopWakeService()
         chooseVoiceForText(text)
 
         engine.speak(
